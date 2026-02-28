@@ -1,0 +1,85 @@
+# ─────────────────────────────────────────────────────────────
+#  docker-compose.yml
+#  Orchestrates PostgreSQL + Pipeline + Dashboard services
+# ─────────────────────────────────────────────────────────────
+
+version: "3.9"
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: weather_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-weather_db}
+      POSTGRES_USER: ${DB_USER:-weather_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-weather_pass}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-weather_user}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── ETL Pipeline (one-shot) ─────────────────────────────────
+  pipeline:
+    build: .
+    container_name: weather_pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_HOST: postgres
+    volumes:
+      - ./data:/home/pipeline/app/data
+      - ./logs:/home/pipeline/app/logs
+    command: ["python", "src/main.py"]
+
+  # ── Pipeline loop (continuous) ──────────────────────────────
+  pipeline_loop:
+    build: .
+    container_name: weather_pipeline_loop
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_HOST: postgres
+    volumes:
+      - ./data:/home/pipeline/app/data
+      - ./logs:/home/pipeline/app/logs
+    command: ["python", "src/main.py", "--loop"]
+    profiles:
+      - loop
+
+  # ── Streamlit Dashboard ─────────────────────────────────────
+  dashboard:
+    build: .
+    container_name: weather_dashboard
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_HOST: postgres
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./dashboard:/home/pipeline/app/dashboard
+    command:
+      - "streamlit"
+      - "run"
+      - "dashboard/app.py"
+      - "--server.port=8501"
+      - "--server.address=0.0.0.0"
+      - "--server.headless=true"
+      - "--browser.gatherUsageStats=false"
+
+volumes:
+  postgres_data:
